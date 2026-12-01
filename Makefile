@@ -21,7 +21,8 @@ GATEWAY_PORT ?= 3000
         worker accept accept-ui reindex reindex-apply accept-p04a accept-ui-p04b \
         smoke-session accept-12b-reverse accept-12c accept-12c-ui accept-12c-reverse \
         kb-guard kb-guard-static kb-guard-count kb-restore test-sandbox dev-test-accounts \
-        dev-test-accounts-apply dev-test-accounts-reset eval-retrieval eval-answer-guard eval-stats verify-kb-extras snapshot-usage deploy
+        dev-test-accounts-apply dev-test-accounts-reset eval-retrieval eval-answer-guard eval-stats verify-kb-extras snapshot-usage deploy \
+        test-unit test-one
 
 help:
 	@echo "—— 一次性 ——"
@@ -284,6 +285,21 @@ kb-restore:
 #（collection 名不是环境变量），详见 scripts/test_sandbox.sh 头部说明。
 test-sandbox:
 	@bash scripts/test_sandbox.sh
+
+# —— TDD 测试入口（v4.2.0 起）——
+# 新写的用例放 tests/unit/，pytest 风格；老的 tests/test_module*.py 是脚本式
+# （模块级 sys.exit），由 `make test` 串行执行——两套入口分家，互不污染。
+#   make test-unit                                    跑 tests/unit 全部
+#   make test-unit T=tests/unit/test_x.py             跑单个文件
+#   make test-unit T=tests/unit/test_x.py::test_case  跑单条用例（TDD 最常用）
+T ?= tests/unit
+
+test-unit:
+	EMBEDDING_BACKEND=local RERANK_BACKEND=local RETRIEVAL_HYBRID=false MINERU_ENABLED=false $(PY) -m pytest $(T)
+
+# 跑单个老脚本式测试（示例：make test-one T=tests/test_module1_config.py）
+test-one:
+	EMBEDDING_BACKEND=local RERANK_BACKEND=local RETRIEVAL_HYBRID=false MINERU_ENABLED=false $(PY) $(T)
 
 test: kb-guard
 	EMBEDDING_BACKEND=local RERANK_BACKEND=local RETRIEVAL_HYBRID=false MINERU_ENABLED=false $(PY) tests/test_module1_config.py
