@@ -1,0 +1,51 @@
+schema: spec-driven
+
+context: |
+  【语言】所有产物（proposal / spec / design / tasks）用中文写。
+
+  【项目】企业私有知识问答系统：FastAPI + LangChain + Chroma(server) + MySQL + Redis(Celery)。
+  链路：浏览器 → NestJS 网关(:3000) → FastAPI(:8000) → MySQL/Chroma。
+  检索管线：改写 → 向量+BM25 双路 → RRF → bge-reranker 重排 → 阈值 → 生成 → 依据校验(groundedness)。
+
+  【测试入口】新用例一律 pytest 风格，放 tests/unit/：
+      make test-unit T=tests/unit/test_x.py::test_case
+  全量回归只能在沙箱跑：make test-sandbox
+  不要直接跑 make test：kb-guard 会检测到本机 43 篇真实知识库并拒绝执行（这是数据保护，不是故障）。
+
+  【回归判据】make test-sandbox 本来就不是全绿——module8/9/10/11/12_audit/24/25/26
+  因沙箱新库没有种子数据而天然失败（属已知，见 scripts/test_sandbox.sh 头部）。
+  判据是「失败模块列表不新增」，不是「全部通过」。
+  改完要有对照：在基线提交（git checkout <基线 sha>）上跑同一套，比对失败模块清单。
+
+  【测试缝】只从这三处观察行为，不伸手进内部实现：
+      · core/qa_flow.py 的状态转移（terminal state 落在哪个 decision）
+      · 对外 API 响应字段
+      · 落库字段（qa_trace 的 decision / grounded / retrieval top1）
+  内部函数改名、日志文案变化时，测试必须仍然通过。
+
+  【真实资源】嵌入 / 重排 / 裁判都走硅基流动 API（余额不足返回 402）；
+  生产库是 rag_qa，本机 43 篇真实文档。
+  破坏性操作（全表删除、collection 重建）只允许作用于沙箱。
+
+  【版本纪律】tag 形如 vX.Y.Z-pN.M，旧 tag 永不重打；
+  打 tag 前必须跑 make golden-gate 并读过输出。
+
+rules:
+  proposal:
+    - 写清「为什么现在做」，以及「这次明确不做的事」
+    - 涉及检索策略变更时，说明用哪个指标衡量、基线是多少
+  specs:
+    - 每条需求至少一个可观察场景；场景写外人能看到的行为，不写函数调用顺序
+    - 每个场景写明测试从哪个公开边界观察（qa_flow 状态 / API 响应 / 落库字段）
+  tasks:
+    - 每个任务包含一条先失败、后变绿的测试
+    - 一个任务只对应一条测试，不把三个行为塞进一个任务
+
+operations:
+  apply:
+    guidance:
+      - 每个任务先运行测试、亲眼看到它因预期原因失败，再写实现
+      - 写完一条就勾一条 tasks.md，不要批量勾
+  archive:
+    guidance:
+      - 归档前先读过测试输出，用输出说话，不用「应该没问题」
