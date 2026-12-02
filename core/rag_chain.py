@@ -931,6 +931,28 @@ def _keyword_fallback_query(question: str) -> str | None:
     return text
 
 
+def _low_recall_retry_query(question: str, llm) -> str | None:
+    """零召回且尾部归一拒绝改写时，向模型要一条不同的检索问句。
+
+    空串、与原问相同、或调用失败都返回 None：调用方不检索，请求仍按零召回结束。
+    """
+    prompt = (
+        "把下面的问题改写成一条更适合检索制度文档的问句。"
+        "只输出问句本身，不要解释。\n"
+        f"{(question or '').strip()}"
+    )
+    try:
+        message = llm.invoke(prompt)
+        text = str(getattr(message, "content", "") or "").strip()
+    except Exception:
+        logger.warning("低召回重试问句生成失败，忽略", exc_info=True)
+        return None
+    line = text.splitlines()[0].strip() if text else ""
+    if not line or line == (question or "").strip():
+        return None
+    return line
+
+
 def _reconcile_dual(
     primary_docs: list[Document],
     primary_trace: dict[str, Any] | None,
@@ -1168,6 +1190,9 @@ def _build_qa_trace(
         "rejected": decision == "zero_recall",
     }
     trace.update(retrieval)
+    if prepared is not None:
+        trace["retry_query"] = prepared.get("retry_query")
+        trace["retry_top1_before"] = prepared.get("retry_top1_before")
     return trace
 
 
@@ -1594,6 +1619,48 @@ class RAGChain:
                         question, kw_query, len(docs),
                     )
 
+        # 尾部归一拒绝改写、但仍有重排分：原阈值再检索一次。
+        retry_query: str | None = None
+        retry_top1_before: float | None = None
+        if not docs:
+            rerank = trace.get("rerank") if isinstance(trace, dict) else None
+            top1 = rerank.get("top1_before_filter") if isinstance(rerank, dict) else None
+            if (
+                top1 is not None
+                and _keyword_fallback_query(question) is None
+                and not _PERSONAL_DATA_RE.search(question or "")
+                and not _ACTION_REQUEST_RE.search(question or "")
+            ):
+                produced = _low_recall_retry_query(question, self.llm_client.get_llm())
+                if produced:
+                    retry_query = produced
+                    retry_top1_before = top1
+                    # 0 表示不设下限，与 RAGRetriever._effective_threshold 同一口径。
+                    retry_threshold = rerank.get("threshold") if isinstance(rerank, dict) else None
+                    retry_trace: dict[str, Any] = {}
+                    try:
+                        retried = retriever.retrieve(produced, trace_out=retry_trace)
+                    except Exception as e:  # noqa: BLE001 - 重试失败不能挡拒答
+                        logger.warning("低召回重试检索失败，忽略 | q=%.32s | %s", produced, e)
+                        retried = []
+                    retry_rerank = retry_trace.get("rerank") if isinstance(retry_trace, dict) else None
+                    retry_top = (
+                        retry_rerank.get("top1_before_filter")
+                        if isinstance(retry_rerank, dict) else None
+                    )
+                    if (
+                        retry_threshold not in (None, 0)
+                        and (retry_top is None or float(retry_top) < float(retry_threshold))
+                    ):
+                        retried = []
+                    if retried:
+                        docs = retried
+                        trace = retry_trace or trace
+                        sub_queries = [produced]
+                        standalone = produced
+                    elif retry_trace:
+                        trace = retry_trace
+
         judge_docs = _dedupe_candidate_docs(
             trace.pop("candidate_docs", []) if isinstance(trace, dict) else []
         )
@@ -1609,6 +1676,8 @@ class RAGChain:
             "polar_used": polar_used,      # p4.16：极性问句补了一路「剥极性词 + 补宾语」
             "dual_used": used_dual,        # 改写路 + 原问题路都召回并合并
             "fallback_used": used_fallback,  # 改写/双路零召回后回退（原问题或严格改写）
+            "retry_query": retry_query,
+            "retry_top1_before": retry_top1_before,
         }
 
     def _multi_retrieve(
