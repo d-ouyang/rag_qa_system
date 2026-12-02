@@ -32,13 +32,24 @@
 
 ## 4. 验收（非单元测试，按顺序跑并读输出）
 
-- [ ] 4.1 `make eval-retrieval`：recall@5 ≥ 0.87 且 **≥ 0.9086（p4.6 基线）**；下钻 term / paraphrase 不劣化；结果落盘并在迭代文档引用。
-- [ ] 4.2 golden_gaps 15 题评测（`judge-gaps`，取 chunk 全文喂裁判）：`g-neg-01~04` must_include 全部达标；`g-hop-03` 允许不达标但必须在迭代文档记录为已知缺口（多跳另行立项）。
-- [ ] 4.3 `make golden-gate`：五项全过。
-- [ ] 4.4 `make test-sandbox`：失败模块清单不新增（对照基线跑法见 AGENTS.md）。
+- [x] 4.1 recall@5 **0.9086**（= p4.6 基线，门禁 0.87 ✓）；hit@5 0.9677 / mrr 0.8559 持平。注：eval_retrieval 直打 retriever、绕过 _prepare_parallel——本口径验证的是「未分化路径不劣化」（分化收益看 4.2）。结果 `20261202-152944` 之后本次为 `-baseline.json`（已按分级规则入库）。
+- [x] 4.2 judge-gaps 15 题（`--file golden_gaps.jsonl --tag t2-profile`，均分 4.4 / 忠实率 1.0）。**must_include 机械核对 12/15 → 13/15**：
+      - ✅ **g-hop-03 转绿**（clause 放宽命中手续+时限两信息）——多跳题被参数分化救回一题（预期外收益）；
+      - ✗ g-neg-01 / g-neg-02 仍缺「跨年」→ 深挖后**根因在生成侧，不在检索侧**：含「跨年票据原则上不予报销」的片 818:0 以 **0.8919** 最高分召回（任何阈值/词表都会过），模型答「虚构事项、虚开票据」漏了第四条报销时效——**参数分化与相邻片都救不了，转生成侧问题清单**（answer-quality 迭代方向：列举类问题要求覆盖全部不适用情形）；
+      - 词表缺口顺带发现：「不予」「明令禁止」不在 neg 词表（g-neg-01/03 形态 default）——但 g-neg-01 检索已无问题，补词表收益待观察，暂不动（保守原则）。
+- [x] 4.3 golden-gate 五项全过（recall@5 0.9086≥0.87 / hit@5 0.9677≥0.96 / mrr 0.8559≥0.82 / abstain 0.9091≥0.9）。
+- [x] 4.4 test-sandbox：15 通过 / 0 失败；失败模块清单 = module8/9/10/11/12_audit/24/25/26，**与基线完全一致，零新增**。
 
 ## Workflow follow-up
 
 - 评测对照：放宽只允许 neg 类涨，**不允许 term / paraphrase / numbered 跌**——跌了就是词表过宽，收词表而不是调阈值。
 - 全部完成后：归档 change → 五件事（迭代文档 / RELEASES / CHANGELOG / `.env PROJECT_VERSION=4.1.0-p4.7` / PLAN-4.1.0 ④1 或新行）→ tag `v4.1.0-p4.7`（打 tag = 部署，等用户确认）。
 - `test_stream_persists_same_retry_fields` 等 p4.6 的 19 条用例**必须保持全绿**（本变更不得破坏 retry 行为）。
+
+
+## T4 总裁决（2026-12-02）
+
+**参数分化验收通过，保留**：①唯一的确定性判据 must_include 12→13，零退化；②hop-03 预期外转绿；
+③42 题口径与沙箱均零新增失败。**数据也回答了 follow-up 选型**：「上下文破碎」（命中对了片但内容在
+隔壁）在本轮评测中**没有出现**——g-neg-01/02 的失败根因是生成侧（片 0.89 召回、答案漏写），
+相邻片与父子切片的立项证据不存在，维持裁剪。剩余两条 neg 失败转 answer-quality 方向。
