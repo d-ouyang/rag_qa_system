@@ -48,7 +48,7 @@ class _Retriever:
         self.reranker = object()
 
     def retrieve(self, query, top_k=None, filter_dict=None, return_score=False,
-                 vector_query=None, trace_out=None):
+                 vector_query=None, trace_out=None, score_threshold=None):
         if query in self.by_query:
             docs, rerank = self.by_query[query]
         else:
@@ -583,7 +583,7 @@ def test_retry_retrieval_error_keeps_main_trace(monkeypatch) -> None:
         """主检索正常；重试那一路写到一半（hybrid 已写、rerank 未写）就炸。"""
 
         def retrieve(self, query, top_k=None, filter_dict=None, return_score=False,
-                     vector_query=None, trace_out=None):
+                     vector_query=None, trace_out=None, score_threshold=None):
             if query == rewrite and trace_out is not None:
                 trace_out["hybrid"] = {"bm25_hits": 0}
                 raise RuntimeError("重试检索半路爆炸")

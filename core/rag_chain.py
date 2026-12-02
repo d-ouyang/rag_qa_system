@@ -83,6 +83,7 @@ from core.kb_conflicts import (
 )
 from core import qa_flow
 from core import qa_trace_repo
+from core.retrieval_profile import PROFILE_PARAMS, classify as _classify_profile
 from core.retriever import RAGRetriever
 from core.tool_registry import get_registry
 from core.vector_store import build_chunk_id, chunk_id_of_metadata
@@ -1499,8 +1500,12 @@ class RAGChain:
         spec_trace: dict[str, Any] = {}
         intent_future = _PIPELINE_EXECUTOR.submit(classifier.classify, question)
         # 投机检索用原问题（与改写并行；改写无变化时复用其结果，与原行为一致）
+        # retrieval-param-by-intent：按问句形态分化检索参数（design D2）。
+        # 形态只由问句文本决定（服务端策略）；default 形态不传覆盖参，行为零变化。
+        profile = _classify_profile(question)
+        retrieve_kwargs: dict[str, Any] = dict(PROFILE_PARAMS.get(profile) or {})
         retrieve_future = _PIPELINE_EXECUTOR.submit(
-            retriever.retrieve, question, trace_out=spec_trace
+            retriever.retrieve, question, trace_out=spec_trace, **retrieve_kwargs
         )
         rewrite_future = (
             _PIPELINE_EXECUTOR.submit(self._rewrite_question, question, chat_history)
@@ -1531,7 +1536,8 @@ class RAGChain:
                 # 单子查询：重新检索；再与原问题路做双路合并/回退
                 trace = {}
                 docs = retriever.retrieve(
-                    sub_queries[0], vector_query=vector_query, trace_out=trace
+                    sub_queries[0], vector_query=vector_query, trace_out=trace,
+                    **retrieve_kwargs
                 )
                 docs, trace, standalone, sub_queries, used_dual, used_fallback = _reconcile_dual(
                     docs, trace, retrieve_future.result(), spec_trace,
@@ -1540,7 +1546,7 @@ class RAGChain:
             else:
                 # P4-9 复合问题：每个子查询各检索一路，候选池去重合并
                 trace = {}
-                docs = self._multi_retrieve(sub_queries, trace)
+                docs = self._multi_retrieve(sub_queries, trace, **retrieve_kwargs)
                 docs, trace, standalone, sub_queries, used_dual, used_fallback = _reconcile_dual(
                     docs, trace, retrieve_future.result(), spec_trace,
                     question, sub_queries, standalone,
@@ -1702,7 +1708,8 @@ class RAGChain:
         }
 
     def _multi_retrieve(
-        self, sub_queries: list[str], trace: dict[str, Any]
+        self, sub_queries: list[str], trace: dict[str, Any],
+        top_k: int | None = None, score_threshold: float | None = None,
     ) -> list[Document]:
         """
         复合问题的多路检索（P4-9）：每个子查询各走一遍完整检索
@@ -1720,7 +1727,9 @@ class RAGChain:
         rrf_top: str | None = None
         for sq in sub_queries:
             sub_trace: dict[str, Any] = {}
-            docs = self.retriever.retrieve(sq, trace_out=sub_trace)
+            docs = self.retriever.retrieve(
+                sq, trace_out=sub_trace, top_k=top_k, score_threshold=score_threshold
+            )
             for d in docs:
                 cid = chunk_id_of_metadata(d.metadata)
                 if cid is None:

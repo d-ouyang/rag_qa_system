@@ -672,6 +672,7 @@ class RAGRetriever:
         return_score: bool = False,
         vector_query: str | None = None,
         trace_out: dict[str, Any] | None = None,
+        score_threshold: float | None = None,
     ) -> list[Document] | list[tuple[Document, float]]:
         """
         检索与 query 相关的文档片段。
@@ -687,11 +688,23 @@ class RAGRetriever:
             （`rerank` / `hybrid` 两段），供上层随轮落库做流程回溯。
             传 None 则完全不采集 —— 与 P4-5 之前的行为逐字节一致，
             既有调用方（含测试注入的打桩重排器）零影响。
+        :param score_threshold: 单次调用的重排分数阈值覆盖（retrieval-param-by-intent）。
+            None = 沿用 `_effective_threshold()`（全局热读，含 0→None 折叠）；
+            传值则以本次为准——这是**服务端**按问句形态下发的策略，
+            不是模型/调用方可选的开关。实际使用的参数会写进轨迹
+            （`rerank.effective_top_k` / `rerank.effective_threshold`）。
         :return: Document 列表，或 (Document, 分数) 列表
         """
         if not query or not query.strip():
             logger.warning("收到空查询，直接返回空结果")
             return []
+
+        # 阈值口径（retrieval-param-by-intent）：调用方覆盖 > 全局热读。
+        # None/0 在 _effective_threshold 里折叠为「不过滤」，调用方传的 0.05 是
+        # 一个真实存在的合格线——两者语义不同，不能混。
+        effective_threshold = (
+            self._effective_threshold() if score_threshold is None else score_threshold
+        )
 
         # 目标条数做一次防御：0 或负数会让底层检索行为不可预期
         target_k = int(top_k or self.top_k)
@@ -723,7 +736,10 @@ class RAGRetriever:
             )
 
         # ② 精排 / 或直接截断
-        scored = self._rank(query, pairs, target_k, trace_out=trace_out)
+        scored = self._rank(
+            query, pairs, target_k, trace_out=trace_out,
+            effective_threshold=effective_threshold,
+        )
 
         # p4.16b：曾加过"零召回放宽阈值抢救"（阈值×0.5 重试一次），线上实测撤掉——
         # 0.1 本就是低阈值，低于它的切片基本是噪声；喂给 LLM 它也会诚实拒答
@@ -848,6 +864,7 @@ class RAGRetriever:
         pairs: Sequence[tuple[Document, float]],
         target_k: int,
         trace_out: dict[str, Any] | None = None,
+        effective_threshold: float | None = None,
     ) -> list[tuple[Document, float]]:
         """
         把「候选 + 向量分数」整理成最终结果，并处理重排的降级路径。
@@ -881,7 +898,9 @@ class RAGRetriever:
         # P4-2 阈值热更新：检索前把当前生效阈值写到重排器上（重排器内部逻辑一行不动）。
         # 并发说明：生产路径所有线程写的都是同一个全局配置值，竞态无害；
         # 测试直接调 rerank() 不经过这里，各自的 self.score_threshold 不受影响。
-        self.reranker.score_threshold = self._effective_threshold()
+        # retrieval-param-by-intent：生效阈值由调用方传入（形态分化），
+        # 无分化时即 _effective_threshold() 的全局热读值（P4-2 热更新模式不变）。
+        self.reranker.score_threshold = effective_threshold
         reranked = self.reranker.rerank(query, docs, top_k=target_k)
         # P4-5：rerank() 一返回就立刻取走轨迹。
         # last_trace 是重排器**实例级**字段（P2-23 定的「最近一次」口径），这里把它
@@ -892,6 +911,11 @@ class RAGRetriever:
         # —— 收益与破坏面不成比例，作为已知边界记在迭代文档 §6。
         if trace_out is not None:
             trace_out["rerank"] = self.reranker.last_trace
+            # 实际使用的检索参数随轨迹落库（JSON 列内记录，免迁移）——
+            # 事后能回答「这轮用的什么阈值 / 取了几条」（retrieval-param-by-intent）。
+            if isinstance(trace_out["rerank"], dict):
+                trace_out["rerank"]["effective_top_k"] = target_k
+                trace_out["rerank"]["effective_threshold"] = effective_threshold
             if reranked is not None:
                 # 被阈值过滤的候选原文（供 Groundedness judge 补充核对）。
                 # 挂在 trace 的独立键上——_build_qa_trace 只读 rerank/hybrid，不会落库。

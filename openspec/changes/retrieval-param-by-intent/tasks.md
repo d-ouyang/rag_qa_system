@@ -18,10 +18,10 @@
 
 ## 2. 参数分化
 
-- [ ] 2.1 写 `test_neg_profile_passes_overrides_to_retriever`。monkeypatch 捕获 `retriever.retrieve` 的实参：neg 问句 → `top_k=10` 且 `score_threshold=0.05`。实现前红在断言「实参仍是 5 / 0.1 或未传覆盖参」。
-- [ ] 2.2 写 `test_default_profile_unchanged`（快照对比，防误伤）。default 问句：捕获实参 `top_k` 与阈值覆盖均为默认（5 / 未传）；落库 `decision` / `docs_returned` / `sources_count` / `top1_before_filter` / `threshold` 与改造前基线逐字段一致。
-- [ ] 2.3 写 `test_profile_params_in_rerank_trace`。neg 问句 → 落库 `rerank.effective_top_k == 10`、`rerank.effective_threshold == 0.05`；default 问句 → 两字段为默认值 5 / 0.1。
-- [ ] 2.4 变异：删掉形态→覆盖参的分支，确认 2.1 变红；恢复。
+- [x] 2.1 `test_neg_profile_passes_overrides_to_retriever`（捕获桩记录实参）。实现前红在断言 `top_k 未分化: {'top_k': None, 'score_threshold': None}`。实现后：主检索路（投机 + 原问）实参 10/0.05；**断言只打主检索路**——关键词兜底路（p4.2d）与重试路（p4.6）按设计保持默认参数，不在断言范围。
+- [x] 2.2 `test_default_profile_unchanged`。default 问句捕获实参 `top_k=None` / `score_threshold=None`（未传覆盖参）；落库 threshold=0.1 / top1=0.0728 与基线一致——普通问句行为零变化。
+- [x] 2.3 下沉到 **retriever 层真实代码路径**测试（module20「构造禁用后注入打桩器」惯例）：带 `score_threshold=0.05` → `rerank.effective_top_k=5` / `effective_threshold=0.05`；不带 → 全局热读 0.1。踩坑：参数记录写在「本次调用的轨迹」里——**断言前先核载体**，测试没传 `trace_out` 时注入代码根本不执行（假红之一种）。打桩重排器返回必须是 (Document, score) 二元组（module26 同款），返回裸 Document 会挂 `_rank` 解包。
+- [x] 2.4 变异：`retrieve_kwargs = {}` 删掉分化分支 → 2.1 红 `top_k 未分化: None == 10`；恢复后 grep 确认零残留，双文件 5+19 passed。
 - [ ] 2.5 写 `test_relaxed_threshold_still_hard`。neg 问句 + 重试/检索最高分低于 0.05 → 仍 `zero_recall`（放宽不是取消判定）。天然绿 → 变异验证：把 0.05 改成 0.0（取消判定），确认变红。
 
 ## 3. 相邻片召回

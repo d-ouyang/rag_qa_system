@@ -34,3 +34,12 @@ def classify(question: str) -> str:
     if _CLAUSE_PATTERN.search(text):
         return "clause"
     return "default"
+
+
+# 形态 → 检索参数覆盖（design D2/D5）。初始值来自 review 预研：
+# 否定/条款类需要更大召回面（放宽阈值 + 加大 top_k），default 不在表里 = 零行为变化。
+# 调整数值必须回跑 golden_gaps 15 题 + 42 题对照（design D5）。
+PROFILE_PARAMS: dict[str, dict[str, float | int]] = {
+    "neg": {"top_k": 10, "score_threshold": 0.05},
+    "clause": {"top_k": 10, "score_threshold": 0.05},
+}
