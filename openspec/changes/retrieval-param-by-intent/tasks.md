@@ -12,10 +12,9 @@
 
 ## 1. 检索形态分类器
 
-- [ ] 1.1 写 `test_profile_classifier_basic`。先建 `core/retrieval_profile.py::classify(question) -> str` 骨架（恒返回 `"default"`——这样红才红在断言而非 ImportError）。跑该用例确认红在断言「否定类问句应返回 `neg`」；再补词表实现，让否定/条款/普通三类各归各位。
-      问句样例（写死在测试里）：neg=`不可以跨年报销吗` / `有没有例外情况`；clause=`差旅报销的办理流程`；default=`员工使用公司账号有哪些明令禁止的行为`。
-- [ ] 1.2 写 `test_profile_neg_overrides_clause`。同时命中 neg 与 clause 词表的问句返回 `neg`。天然红（1.1 实现后应直接绿）→ 变异验证：临时把 neg 判定注释掉，确认变红；恢复。
-- [ ] 1.3 变异验证词表有效：临时清空 clause 词表，确认条款问句降级为 `default`（而不是恒 clause）；恢复。
+- [x] 1.1 `test_profile_classifier_basic`。骨架（恒 default）先行：红在断言 `assert 'default' == 'neg'`（非 ImportError，假红判据达标）。词表实现后 4 断言全绿。注意：「明令禁止的行为」样例问句含「禁止」，但它是问成文内容——「禁止」**不入 neg 词表**（词表从保守起步）。
+- [x] 1.2 `test_profile_neg_overrides_clause`（样例「超过三十天不能申请报销的规定」同时命中 neg+clause）。天然绿。变异：`if False and _NEG_PATTERN...` 禁用 neg 判定 → `assert 'clause' == 'neg'` 红；恢复后 grep 确认 0 残留。
+- [x] 1.3 变异验证词表有效：`_CLAUSE_PATTERN` 清空为永假正则 → `assert 'default' == 'clause'` 红（`git checkout` 恢复，0 残留）；重跑全绿。
 
 ## 2. 参数分化
 
