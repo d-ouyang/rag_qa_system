@@ -27,6 +27,11 @@ data/*
 #   ⚠️ gitignore 的规则是「父目录被排除后不再往下走」，所以这里不能写 `data/`
 #   （那样 `!data/eval/` 无效），必须写 `data/*` 把目录本身留着。
 !data/eval/
+# eval 跑批结果分级（2026-12-02）：只有官方基线（*-baseline.json）进仓库，
+# 作为「这个版本量出来是多少」的证据；过程对照 / judge 逐题输出 / timing 留本地，
+# 定期归档走 COS。ignore 不作用于已跟踪文件——62 个历史结果照常维护。
+data/eval/results/*
+!data/eval/results/*-baseline.json
 # QA 问答集（P4-11 优化日程）：离线策划的标准问答，直击检索的「尺子」素材，
 # 同样必须入库随仓走（格式与字段约定见 docs/PLAN-v4.0.0.md 优化日程一节）
 !data/qa/
