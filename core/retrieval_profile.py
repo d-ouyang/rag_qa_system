@@ -15,7 +15,9 @@ _NEG_PATTERN = re.compile(
 )
 
 # 条款 / 流程类问法：答案是成文的制度条文，加大召回面能把相关条款整段带进来。
-_CLAUSE_PATTERN = re.compile(r"(?!)")  # MUTATION 1.3 词表清空
+_CLAUSE_PATTERN = re.compile(
+    r"规定|制度|流程|办法|条例|第[一二三四五六七八九十\d]+条|申(?:请|报|办)|手续|审批"
+)
 
 
 def classify(question: str) -> str:
