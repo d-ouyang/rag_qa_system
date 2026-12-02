@@ -144,13 +144,27 @@ def test_no_retry_for_action_request(monkeypatch) -> None:
 
 
 def test_retry_query_when_score_present_and_tail_unchanged(monkeypatch) -> None:
+    """原问与重试问给不同 rerank：retry_top1_before 必须是「重试前」的主检索分（review ③）。"""
     question = "怎么申请报销"
     top1 = 0.0728
-    result = _ask(monkeypatch, question, top1=top1, rewrite="报销申请规定")
+    retriever = _Retriever({
+        question: ([], _rerank(top1, threshold=0.1)),
+        "*": ([], _rerank(0.05, threshold=0.1)),
+    })
+    chain = RAGChain(
+        retriever=retriever,
+        llm_client=_LLMClient("报销申请规定"),
+        memory=MemoryManager(
+            max_turns=2, ttl_seconds=60, store=MemorySessionStore(ttl_seconds=60),
+        ),
+    )
+    chain._maybe_store_cache = lambda *a, **k: None  # type: ignore[method-assign]
+    result = chain.query(question, "s-retry", owner_id=None)
     trace = result["qa_trace"]
     assert "retry_query" in trace, f"retry_query 缺失，实际键 {sorted(trace)}"
     assert trace["retry_query"] != question
     assert trace["retry_top1_before"] == top1
+    assert trace["top1_before_filter"] == 0.05
 
 
 def test_same_query_does_not_retry(monkeypatch) -> None:
@@ -365,7 +379,9 @@ def test_failed_retry_keeps_one_trace_row(monkeypatch) -> None:
     rows = chain.memory.get_exchange_meta("s-one", owner_id=None)
     assert len(rows) == 1
     trace = result["qa_trace"]
-    assert trace is rows[0].get("qa_trace")
+    mem_trace = rows[0].get("qa_trace")
+    for key in ("decision", "retry_query", "retry_top1_before", "top1_before_filter"):
+        assert trace.get(key) == (mem_trace or {}).get(key), key
     assert trace.get("decision") == "zero_recall"
     assert trace.get("retry_top1_before") != trace.get("top1_before_filter")
     assert trace.get("retry_top1_before") == before
@@ -504,3 +520,132 @@ def test_trace_detail_has_retry_fields_and_existing_terminal(monkeypatch) -> Non
     assert detail["retry_query"] == "报销申请规定"
     assert float(detail["retry_top1_before"]) == 0.0728
     assert detail["decision"] == "zero_recall"
+
+
+def test_retry_without_threshold_bar_discards_retry(monkeypatch) -> None:
+    """轨迹里没有可用阈值（None/0）时，重试结果未经阈值判定，必须整体丢弃（review ①）。"""
+    monkeypatch.setattr(rc, "get_intent_classifier", lambda: _Intent())
+    monkeypatch.setattr(rc, "lookup_answer", lambda _q: None)
+    monkeypatch.setattr(rc, "try_qa_direct_hit", lambda _q: None)
+    real_flag = rc.flag_value
+
+    def _flag(key: str):
+        if key == "groundedness_check":
+            return False
+        return real_flag(key)
+
+    monkeypatch.setattr(rc, "flag_value", _flag)
+    question = "怎么申请报销"
+    rewrite = "报销申请规定"
+    unfiltered = Document(
+        page_content="没有经过阈值判定的片段",
+        metadata={"doc_id": 1, "chunk_index": 0, "file_name": "a.md", "chunk_id": "1:0"},
+    )
+    # 主检索轨迹里 threshold=None：热开关开启时 retriever 会把 0 折叠成 None，
+    # 这一路的重试结果没经过任何阈值判定（retriever.py 只在 score_threshold 非 None 时过滤）。
+    no_bar = {"threshold": None, "top1_before_filter": 0.85,
+              "filtered_count": 0, "candidates": []}
+    good = Document(
+        page_content="重试找回、但同样没有阈值依据的片段",
+        metadata={"doc_id": 2, "chunk_index": 0, "file_name": "b.md", "chunk_id": "2:0"},
+    )
+    retriever = _Retriever({
+        question: ([], no_bar),
+        rewrite: ([good], {"threshold": None, "top1_before_filter": 0.9,
+                           "filtered_count": 0, "candidates": []}),
+        "*": ([good], {"threshold": None, "top1_before_filter": 0.9,
+                       "filtered_count": 0, "candidates": []}),
+    })
+    chain = RAGChain(
+        retriever=retriever,
+        llm_client=_LLMClient(rewrite),
+        memory=MemoryManager(
+            max_turns=2, ttl_seconds=60, store=MemorySessionStore(ttl_seconds=60),
+        ),
+    )
+    chain._maybe_store_cache = lambda *a, **k: None  # type: ignore[method-assign]
+    result = chain.query(question, "s-no-bar", owner_id=None)
+    trace = result["qa_trace"]
+    assert trace["decision"] == "zero_recall"
+    assert result["sources"] == []
+    assert trace["retry_query"] == rewrite
+
+
+def test_retry_retrieval_error_keeps_main_trace(monkeypatch) -> None:
+    """重试检索抛异常时，不得用半成品 retry_trace 换掉主轨迹（review ③）。"""
+    monkeypatch.setattr(rc, "get_intent_classifier", lambda: _Intent())
+    monkeypatch.setattr(rc, "lookup_answer", lambda _q: None)
+    monkeypatch.setattr(rc, "try_qa_direct_hit", lambda _q: None)
+    question = "怎么申请报销"
+    rewrite = "报销申请规定"
+
+    class _HalfTraceRetriever(_Retriever):
+        """主检索正常；重试那一路写到一半（hybrid 已写、rerank 未写）就炸。"""
+
+        def retrieve(self, query, top_k=None, filter_dict=None, return_score=False,
+                     vector_query=None, trace_out=None):
+            if query == rewrite and trace_out is not None:
+                trace_out["hybrid"] = {"bm25_hits": 0}
+                raise RuntimeError("重试检索半路爆炸")
+            return super().retrieve(query, top_k=top_k, filter_dict=filter_dict,
+                                    return_score=return_score,
+                                    vector_query=vector_query, trace_out=trace_out)
+
+    retriever = _HalfTraceRetriever({
+        question: ([], _rerank(0.0728, threshold=0.1)),
+        "*": ([], _rerank(0.05, threshold=0.1)),
+    })
+    chain = RAGChain(
+        retriever=retriever,
+        llm_client=_LLMClient(rewrite),
+        memory=MemoryManager(
+            max_turns=2, ttl_seconds=60, store=MemorySessionStore(ttl_seconds=60),
+        ),
+    )
+    chain._maybe_store_cache = lambda *a, **k: None  # type: ignore[method-assign]
+    result = chain.query(question, "s-boom", owner_id=None)
+    trace = result["qa_trace"]
+    assert trace["decision"] == "zero_recall"
+    assert trace.get("top1_before_filter") == 0.0728, "主轨迹的 top1_before_filter 被半成品重试轨迹覆盖"
+    assert trace.get("retry_query") == rewrite
+
+
+def test_retry_top_non_numeric_keeps_zero_recall(monkeypatch) -> None:
+    """重试最高分不是数字时不得让整轮抛错，降级为零召回（review ④）。"""
+    monkeypatch.setattr(rc, "get_intent_classifier", lambda: _Intent())
+    monkeypatch.setattr(rc, "lookup_answer", lambda _q: None)
+    monkeypatch.setattr(rc, "try_qa_direct_hit", lambda _q: None)
+    question = "怎么申请报销"
+    rewrite = "报销申请规定"
+    low_doc = Document(
+        page_content="低于阈值的片段",
+        metadata={"doc_id": 1, "chunk_index": 0, "file_name": "a.md", "chunk_id": "1:0"},
+    )
+    retriever = _Retriever({
+        question: ([], _rerank(0.0728, threshold=0.1)),
+        rewrite: ([low_doc], {"threshold": 0.1, "top1_before_filter": "high",
+                              "filtered_count": 1, "candidates": []}),
+    })
+    chain = RAGChain(
+        retriever=retriever,
+        llm_client=_LLMClient(rewrite),
+        memory=MemoryManager(
+            max_turns=2, ttl_seconds=60, store=MemorySessionStore(ttl_seconds=60),
+        ),
+    )
+    chain._maybe_store_cache = lambda *a, **k: None  # type: ignore[method-assign]
+    result = chain.query(question, "s-nonnum", owner_id=None)
+    trace = result["qa_trace"]
+    assert trace["decision"] == "zero_recall"
+    assert result["sources"] == []
+    assert trace["retry_query"] == rewrite
+
+
+def test_zero_top1_does_not_retry(monkeypatch) -> None:
+    """最高分 0.0 = 没有重排分，不算「有最高分」，不触发重试（review ②）。"""
+    result = _ask(
+        monkeypatch, "怎么申请报销", top1=0.0, rewrite="报销申请规定", session_id="s-zero-top1",
+    )
+    trace = result["qa_trace"]
+    assert trace["decision"] == "zero_recall"
+    assert trace["retry_query"] is None

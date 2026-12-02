@@ -1625,8 +1625,14 @@ class RAGChain:
         if not docs:
             rerank = trace.get("rerank") if isinstance(trace, dict) else None
             top1 = rerank.get("top1_before_filter") if isinstance(rerank, dict) else None
+            # 「有最高分」= 大于 0 的数字。复合检索一路都没有重排分时
+            # best_top1 停在初始 0.0，is not None 会把 0.0 误当成有分（review ②）。
+            try:
+                has_top1 = top1 is not None and float(top1) > 0
+            except (TypeError, ValueError):
+                has_top1 = False
             if (
-                top1 is not None
+                has_top1
                 and _keyword_fallback_query(question) is None
                 and not _PERSONAL_DATA_RE.search(question or "")
                 and not _ACTION_REQUEST_RE.search(question or "")
@@ -1635,11 +1641,12 @@ class RAGChain:
                 if produced:
                     retry_query = produced
                     retry_top1_before = top1
-                    # 0 表示不设下限，与 RAGRetriever._effective_threshold 同一口径。
                     retry_threshold = rerank.get("threshold") if isinstance(rerank, dict) else None
                     retry_trace: dict[str, Any] = {}
+                    retry_ok = False
                     try:
                         retried = retriever.retrieve(produced, trace_out=retry_trace)
+                        retry_ok = True
                     except Exception as e:  # noqa: BLE001 - 重试失败不能挡拒答
                         logger.warning("低召回重试检索失败，忽略 | q=%.32s | %s", produced, e)
                         retried = []
@@ -1648,17 +1655,31 @@ class RAGChain:
                         retry_rerank.get("top1_before_filter")
                         if isinstance(retry_rerank, dict) else None
                     )
-                    if (
-                        retry_threshold not in (None, 0)
-                        and (retry_top is None or float(retry_top) < float(retry_threshold))
-                    ):
+                    # 阈值口径与 retriever 对齐（review ①④）：热开关把 0 折叠成 None，
+                    # 留在轨迹里的 0 在重排器那边仍是过滤下限（score >= 0 全过）——
+                    # None 和 0 都意味着「这路结果没经过阈值判定」，必须整体丢弃；
+                    # retry_top 缺失/不是数字时同样丢弃（无法证明合格 = 不合格）。
+                    # 类型清洗放在独立 try：最高分不是数字时降级为丢弃，
+                    # 异常不得逃出 _prepare_parallel，这一轮仍要落到固定拒答。
+                    try:
+                        threshold_bar = (
+                            float(retry_threshold) if retry_threshold not in (None, 0) else None
+                        )
+                        retry_top_val = float(retry_top) if retry_top is not None else None
+                    except (TypeError, ValueError):
+                        threshold_bar = None
+                        retry_top_val = None
+                    if threshold_bar is None or retry_top_val is None or retry_top_val < threshold_bar:
                         retried = []
                     if retried:
                         docs = retried
                         trace = retry_trace or trace
                         sub_queries = [produced]
                         standalone = produced
-                    elif retry_trace:
+                    elif retry_ok and retry_trace:
+                        # 重试走完但没找回：换上重试轨迹（top1_before_filter 是重试那一路的）。
+                        # 检索中途抛异常时 retry_trace 是半成品（hybrid 已写、rerank 未写），
+                        # 不能拿它换掉主轨迹——主轨迹的 top1_before_filter/threshold 会一起消失（review ③）。
                         trace = retry_trace
 
         judge_docs = _dedupe_candidate_docs(

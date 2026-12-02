@@ -60,3 +60,36 @@
 
 - 发布判断另跑 `make eval-retrieval` 与 `make golden-gate`，并读完输出。recall@5 基线 0.9086（门禁 0.87），abstain 基线 0.9091（门禁 0.9）。这不是一条先红后绿的单元测试。
 - 实现与核对完成后，再归档本 change。
+
+
+## Review 修复（b2c0ee0 之后的 Cursor review，2026-12-02）
+
+四条 retry 分支缺陷全部按 TDD 修复（4 条红测试先行，`tests/unit/test_retry_on_low_recall.py:419-533`）：
+
+- [x] R1 阈值口径（review ①）：主检索轨迹里 threshold 为 None/0（热开关折叠）时，重试结果没经过任何
+      阈值判定却整段跳过丢弃判定 → 改为 `threshold_bar is None → retried=[]`。
+      测试 `test_retry_without_threshold_bar_discards_retry`。
+      （首版用例把 threshold=None 造在重试那一路——实现里 retry_threshold 读主检索轨迹，该场景不存在，
+      已按 review 原意修正场景。）
+- [x] R2 最高分 0.0 误放行（review ②）：复合检索 best_top1 初始 0.0，`is not None` 误判"有最高分" →
+      资格判断改为 `float(top1) > 0`。测试 `test_zero_top1_does_not_retry`。
+- [x] R3 半成品 retry_trace 污染主轨迹（review ③）：检索中途抛异常时 retry_trace 只有 hybrid 没有 rerank，
+      `elif retry_trace` 会把主轨迹的 top1_before_filter/threshold 一起换丢 → 加 `retry_ok` 标记，
+      异常路径不再换轨迹。测试 `test_retry_retrieval_error_keeps_main_trace`。
+- [x] R4 float() 在检索 try 外（review ④）：最高分非数字时 ValueError 逃出 `_prepare_parallel`，
+      整轮不落固定拒答 → 类型清洗独立 try，降级为"无法判定 → 丢弃"。测试 `test_retry_top_non_numeric_keeps_zero_recall`。
+- [x] R5 注释对齐（review ②2.1）：`_TRACE_KEYS` 行注释与列注释统一为「重试前的问句 / 最高分，未重试为 NULL」。
+
+测试强化（review ③测试节）：
+
+- `test_retry_query_when_score_present_and_tail_unchanged`：原问与 "*" 原给同一份 rerank，
+  `retry_top1_before` 断言锁不住——改为 "*" 给 0.05，断言两路分数各归各位。
+- 4.1 的 `assert trace is rows[0].get("qa_trace")`（对象 identity）改为四字段相等——
+  identity 对深拷贝重构会误红。
+
+保留不改（review ③5.1/5.2 冗余之辨）：`test_trace_keys_carry_retry_fields`（锁写入门槛）
+与 `test_trace_detail_has_retry_fields_and_existing_terminal`（锁读写回环）变异点相同
+但层次不同——一个是"允许写"，一个是"写了能读回"，二者都留。
+
+修复后回归：`make test-unit T=tests/unit/test_retry_on_low_recall.py` **19 passed**。
+双门禁重跑结果见下方 follow-up。
