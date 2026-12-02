@@ -64,6 +64,8 @@ _TRACE_KEYS: tuple[str, ...] = (
     "usage_input_tokens",       # v4.1.0-p2.3：usage 归因（query_id=user/session/usage 全量）
     "usage_output_tokens",
     "usage_cache_read_tokens",
+    "retry_query",            # retry-on-low-recall：低召回重试问句（重试失败也落；未重试为 NULL）
+    "retry_top1_before",      # retry-on-low-recall：重试前主检索最高分（与 top1_before_filter 区分）
 )
 
 
