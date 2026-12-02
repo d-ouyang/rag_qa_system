@@ -24,17 +24,11 @@
 - [x] 2.4 变异：`retrieve_kwargs = {}` 删掉分化分支 → 2.1 红 `top_k 未分化: None == 10`；恢复后 grep 确认零残留，双文件 5+19 passed。
 - [ ] 2.5 写 `test_relaxed_threshold_still_hard`。neg 问句 + 重试/检索最高分低于 0.05 → 仍 `zero_recall`（放宽不是取消判定）。天然绿 → 变异验证：把 0.05 改成 0.0（取消判定），确认变红。
 
-## 3. 相邻片召回
+## 3. （已裁剪）相邻片召回
 
-前置：`retrieve()` 增加 `score_threshold` 覆盖参；`vector_store` 新增 `fetch_by_chunk_ids(ids)`；
-`retriever` 包装 `get_neighbors(chunk_ids)`。
+> 2026-12-02 评审决定：数据驱动裁剪。本变更只做参数分化（§1/§2/§4），
+> 验收后按 golden_gaps 数据决定是否立项相邻片/父子切片（见 proposal「明确不做」）。
 
-- [ ] 3.1 写 `test_neighbor_chunks_appended`。命中 `doc1:5` 一片（fixture 里 doc1 有 4/5/6 三片）→ `sources` 含 `doc1:4` 与 `doc1:6` 且 metadata 带 `neighbor=True`，排在 `doc1:5` 之后；`context` 含两片正文。实现前红在断言「sources 里没有邻居」。
-- [ ] 3.2 写 `test_neighbor_edge_and_dedupe`。命中 `doc1:0`（首片，无前邻居）不越界；`doc1:4` 与 `doc1:5` 同时命中时不重复追加。
-- [ ] 3.3 写 `test_no_neighbor_on_zero_recall`。零召回轮（含重试失败）`docs_returned == 0` 且无 neighbor 标记的 sources。天然绿 → 变异验证：在零召回分支强插一条邻居文档，确认测试能抓住。
-- [ ] 3.4 写 `test_neighbors_capped`。命中 3 片且每片都有两邻居 → 文档总数 ≤ 上限（命中 + 邻居 ≤ 2×SEARCH_TOP_K），超出按继承分截断。实现前红。
-- [ ] 3.5 变异：注释掉邻居扩展调用，确认 3.1 / 3.4 变红；恢复。
-- [ ] 3.6 全文件回归 + 手跑一轮真实问答（`make test-unit T=tests/unit/test_retrieval_param_by_intent.py` 之外，dev 链路发一条条款类问句），肉眼确认 sources 带 neighbor 标记且顺序正确。
 
 ## 4. 验收（非单元测试，按顺序跑并读输出）
 
